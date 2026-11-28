@@ -84,7 +84,9 @@ if (H.link && isListing(H.link)) {
     }).join('')}</ul>`;
   const others = recent.filter((r) => !savedNames.has(r.name));
   const any = saved.length || others.length;
-  app.innerHTML = (saved.length ? `<h2>★ Saved</h2>${listHtml(saved)}` : '')
+  const welcome = any ? '' : `<div class="welcome"><img src="/img/street.jpg" alt=""><p>Paste a Funda link or type an address. You see the expected price, the real m² and the neighbourhood in seconds.</p></div>`;
+  const teaser = `<a class="calcteaser" href="/rekenhulp"><span>Can we afford it?<small>Mortgage, own money and monthly cost with the 2026 rules</small></span>→</a>`;
+  app.innerHTML = welcome + (saved.length ? `<h2>★ Saved</h2>${listHtml(saved)}` : '')
     + (others.length ? `<h2>Recently viewed <button type="button" id="clear-recent" class="linkbtn">Clear</button></h2>${listHtml(others)}` : '')
     + `
     ${any ? '<details><summary>How to use</summary>' : ''}
@@ -117,7 +119,7 @@ if (H.link && isListing(H.link)) {
     </ol>`}
     <p class="small muted">All data comes straight from public sources (Leefbaarometer, Kadaster WOZ, BAG, CBS, RIVM,
       Klimaateffectatlas, NVM). Recently viewed houses stay on this phone only.</p>
-    ${any ? '</details>' : ''}`;
+    ${any ? '</details>' : ''}` + teaser;
   // "Clear" empties the recent list only; saved houses stay.
   document.getElementById('clear-recent')?.addEventListener('click', () => { H.saveRecent([]); location.reload(); });
 }

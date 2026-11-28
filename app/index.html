@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>HuisInZicht</title>
 <meta name="description" content="Overbid estimate, WOZ value, liveability, risks and neighbourhood data for Dutch home listings.">
-<meta name="theme-color" content="#3c5941">
+<meta name="theme-color" content="#fffaf3">
+<meta name="color-scheme" content="light">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="HuisInZicht">
 <link rel="manifest" href="manifest.webmanifest">
@@ -16,8 +17,12 @@
 <script src="shim.js"></script>
 </head>
 <body>
+  <div class="top">
+    <a class="brand" href="./"><img src="icon-192.png" alt="" width="30" height="30"> HuisInZicht</a>
+    <a class="tolink" href="/rekenhulp">Calculators</a>
+  </div>
   <form id="find" class="find" autocomplete="off">
-    <a class="brand" href="./"><img src="icon-192.png" alt="" width="24" height="24"> HuisInZicht</a>
+    <div class="lead">Which house are you looking at?</div>
     <div class="row">
       <input name="url" type="text" inputmode="url" placeholder="Funda / Pararius / Jaap link, or an address" aria-label="Listing link or address">
       <button type="button" id="paste">Paste</button>

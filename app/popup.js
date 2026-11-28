@@ -1,5 +1,5 @@
 import {
-  isListing, lookupFromTab, SCORE_CLASSES, DIV_COLORS, DIMENSIONS, YEARS, LATEST, divLabel, devLabel, scoreClass, CBS_FIELDS, CBS_DIST, estimateValue, HOUSE_TYPES, CRIME, NL_POPULATION, overbidEstimate,
+  isListing, lookupFromTab, SCORE_CLASSES, DIV_COLORS, DIMENSIONS, YEARS, LATEST, divLabel, devLabel, scoreClass, CBS_FIELDS, CBS_DIST, estimateValue, HOUSE_TYPES, CRIME, NL_POPULATION, overbidEstimate, registryCheck,
 } from './lib.js';
 
 const app = document.getElementById('app');
@@ -69,7 +69,8 @@ function facts(res) {
     days: n.data.daysToSell?.[t]?.at(-1), perM2: n.data.pricePerM2?.[t]?.at(-1),
   } : null);
   const nv = n ? { ...(nvmFor(type) || nvmFor('totaal')), region: n.region, quarter: n.quarter, total: nvmFor('totaal') } : null;
-  return { page, woz, bag, area, last, first, nb, data, grid, buurt, main: grid || buurt, price: page.price, rent: page.rent, est, nv,
+  return { page, woz, bag, area, last, first, nb, data, grid, buurt, main: grid || buurt, price: page.price, rent: page.rent, est, nv, type,
+    gemeente: res.loc?.gemeentenaam,
     ob: page.rent ? null : overbidEstimate({ price: page.price, area, est, nvm: n, type, listedDays: page.listedDays }) };
 }
 
@@ -146,10 +147,30 @@ function historySeries(f) {
   return s;
 }
 
+// ---------- Registry check: listing vs BAG ----------
+const CHECK_ICON = { ok: '✓', note: '≈', warn: '⚠' };
+function checkCardHtml(res) {
+  const c = registryCheck(res.page, res.bag);
+  if (!c.items.length) return '';
+  const rows = c.items.map((i) => `<tr class="chk-${i.level}"><td><span class="chk-icon" aria-label="${i.level}">${CHECK_ICON[i.level]}</span> ${esc(i.label)}
+      <div class="note" style="text-align:left;margin:0">${esc(i.text)}</div></td>
+    <td class="num small">${esc(i.listing)}</td><td class="num small">${esc(i.registry)}</td></tr>`).join('');
+  return `<h2>Registry check · listing vs BAG</h2>
+    <table class="chk"><tr><td></td><td class="num small muted">Listing</td><td class="num small muted">Register</td></tr>${rows}</table>`;
+}
+
+function checkAlertHtml(res) {
+  const warn = registryCheck(res.page, res.bag).items.filter((i) => i.level === 'warn');
+  if (!warn.length) return '';
+  return `<button class="chk-alert" data-goto-tab="overview" title="Details: Overview tab, Registry check">
+    ⚠ ${warn.map((i) => `${esc(i.label)}: listing ${esc(i.listing || '')}${i.listing ? ' vs ' : ''}register ${esc(i.registry)}`).join(' · ')}</button>`;
+}
+
 function overviewHtml(res) {
   const f = facts(res);
   return `
     ${tilesHtml(f)}
+    ${checkCardHtml(res)}
     ${f.nv ? `<h2>Overbid by house type · ${esc(f.nv.region)} ${esc(f.nv.quarter)}</h2>${overbidChart(res.nvm, f.nv.type)}` : ''}
     ${f.main ? `<h2>What drives liveability here</h2>${driversChart(f.main)}` : ''}
     ${f.woz?.values?.length > 1 ? `<h2>WOZ value ${f.first.year}–${f.last.year}</h2>${wozChart(f.woz.values)}` : ''}
@@ -204,6 +225,21 @@ function highlightHtml(res) {
     </button>`;
 }
 
+// Link to the website's calculators with this home filled in. The values go in the URL fragment (#...),
+// which the browser never sends to the server.
+const SITE_URL = 'https://huisinzicht.vercel.app';
+function calcLink(f, o) {
+  const q = new URLSearchParams();
+  if (f.price) q.set('prijs', Math.round(f.price));
+  if (o?.price) q.set('bod', Math.round(o.price / 1000) * 1000);
+  if (f.gemeente) q.set('gemeente', f.gemeente);
+  if (f.type) q.set('type', f.type);
+  if (f.area) q.set('m2', Math.round(f.area));
+  if (f.est?.value) q.set('waarde', Math.round(f.est.value / 1000) * 1000);
+  if (f.page?.energyLabel) q.set('label', String(f.page.energyLabel).trim().toUpperCase());
+  return `<p class="calclink"><a href="${SITE_URL}/rekenhulp#betaalbaar&${q}" target="_blank" rel="noopener">Can we afford this at ${eur(k1000(o.price))}? Cash needed, costs, monthly payment →</a></p>`;
+}
+
 function estimateBlock(f) {
   const o = f.ob;
   if (!o) return f.rent ? '' : '<p class="muted small">No overbid estimate: asking price not found on the page.</p>';
@@ -227,6 +263,7 @@ function estimateBlock(f) {
         ${row('Asking price', eur(f.price))}
       </table>
     </div>
+    ${calcLink(f, o)}
     <h2>How the estimate is built</h2>
     <table><tr><td></td><td class="num small muted">says</td><td class="num small muted">weight</td></tr>${parts}${tom}</table>
     <p class="small muted">Rule of thumb, not a valuation. The range widens when the three signals disagree. Real bids also depend on the
@@ -434,9 +471,134 @@ function neighbourhoodHtml(res) {
 }
 
 
+// ---------- Checklist tab: what to check before the viewing and before the bid ----------
+// Built from the data above. Each item: when to do it, what, why (from this house's data), and how / who.
+function checklist(res) {
+  const f = facts(res), e = res.env || {}, h = res.heritage, pg = res.page || {};
+  const year = res.bag?.bouwjaar || pg.buildYear;
+  const label = pg.energyLabel ? String(pg.energyLabel).toUpperCase() : null;
+  const apt = f.type === 'appartement' || pg.hasVve || pg.vveFee;
+  const pc = res.loc?.postcode;
+  const L = [];
+  const add = (when, level, what, why, how = '') => L.push({ when, level, what, why, how });
+  const a = (href, t) => `<a href="${href}" target="_blank" rel="noopener">${t}</a>`;
+
+  // Registry differences
+  registryCheck(res.page, res.bag).items.filter((i) => i.level === 'warn').forEach((i) =>
+    add('view', 'warn', i.listing ? `Ask why the listing says ${esc(i.listing)} but the register says ${esc(i.registry)} (${esc(i.label.toLowerCase())})`
+      : `${esc(i.label)} in the register: ${esc(i.registry)}`,
+      esc(i.text), 'Ask the selling agent for a written answer; the register (BAG) is what the bank and valuer use.'));
+
+  // Building age: asbestos, foundation
+  if (year && year < 1994) add('view', year >= 1960 ? 'warn' : 'note', 'Ask about asbestos',
+    year >= 1945 ? `Built in ${year}: asbestos was used in Dutch homes until 1994 (pipes, roof sheets, floor tiles, window sills).`
+      : `Built in ${year}: renovations before 1994 often used asbestos (pipes, roof sheets, floor tiles, window sills).`,
+    'Ask the seller if an asbestos inventory was made. Removing it is a cost for you after the purchase.');
+  const pileHigh = e.pileRotPct != null && e.pileRotPct > 3, settleHigh = e.settlementPct != null && e.settlementPct > 5;
+  if ((year && year < 1970) || pileHigh || settleHigh) {
+    const why = [year && year < 1970 ? `built in ${year}${year < 1945 ? ' (often on wooden piles)' : ''}` : '',
+      pileHigh ? `${dec(e.pileRotPct)}% of buildings in this buurt are at risk of pile rot` : '',
+      settleHigh ? `${dec(e.settlementPct)}% may settle unevenly by 2050` : ''].filter(Boolean).join('; ');
+    add('bid', pileHigh || settleHigh ? 'warn' : 'note', 'Check the foundation', why.charAt(0).toUpperCase() + why.slice(1) + '.',
+      `Ask the seller for any foundation research and whether the municipality has a foundation register for this street. Make the building survey a condition of your bid (ontbindende voorwaarde bouwkundige keuring). ${a('https://www.kcaf.nl/', 'KCAF')} explains the foundation label.`);
+  }
+  if (e.subsidence != null && e.subsidence > 2) add('view', 'note', 'Look for signs of sinking ground',
+    `The ground here sinks about ${dec(e.subsidence)} mm per year.`, 'Look at the garden, paths, doors that stick and cracks above windows. Ask if the garden has been raised recently.');
+  if (e.floodClass >= 4) add('bid', 'warn', 'Check flood insurance and drainage', `Flood chance here is ${esc(FLOOD[e.floodClass] || '').toLowerCase()}.`,
+    'Ask your insurer if flooding is covered at this address. Ask the seller about water in the crawl space or basement.');
+  if (e.noiseAll != null && e.noiseAll >= 58) add('view', 'note', 'Visit again at rush hour', `Noise here is about ${Math.round(e.noiseAll)} dB (loud).`,
+    'Go back on a weekday at 8:00 or 17:00 and open a window in the bedroom.');
+  if (f.main && f.main.kscore <= 4) add('view', 'note', 'Walk the street in the evening', `Liveability score here is ${f.main.kscore}/9 (${esc(SCORE_CLASSES[f.main.kscore]?.en || '').toLowerCase()}).`,
+    'See the street after dark and talk to a neighbour.');
+
+  // Energy label
+  if (!label) add('view', 'note', 'Ask for the energy label', 'No energy label found on the listing.',
+    `A sold home must have a registered label. Look it up on ${a('https://www.ep-online.nl/', 'EP-Online')}.`);
+  else if (/^[DEFG]/.test(label)) add('bid', 'note', `Budget for insulation (label ${esc(label)})`,
+    'With this label you may borrow extra for energy upgrades, and monthly energy bills are higher.',
+    `${a(`${SITE_URL}/rekenhulp#energie&label=${encodeURIComponent(label)}${f.price ? `&prijs=${Math.round(f.price)}` : ''}`, 'Energy-label calculator')}: extra borrowing and cost per month.`);
+
+  // Ownership: leasehold
+  if (pg.ownership && /erfpacht|leasehold|ground lease/i.test(pg.ownership)) add('bid', 'warn', 'Ground lease (erfpacht): get the terms',
+    `The listing says: ${esc(pg.ownership.trim())}.`,
+    'Ask for the leasehold deed: yearly ground rent (canon), whether it is bought off and until when, and the conditions after that. Banks and valuers count it in the value.');
+
+  // Apartment: VvE
+  if (apt) add('view', 'note', 'Ask for the VvE documents', `${pg.vveFee ? `Service charge € ${pg.vveFee} per month. ` : ''}An apartment comes with an owners' association (VvE).`,
+    'Ask for the long-term maintenance plan (MJOP), the reserve fund, the last 2–3 years of meeting minutes and the house rules. A small reserve can mean a large one-off bill later.');
+
+  // Heritage
+  const here = h?.monuments?.find((m) => m.here) || h?.monuments?.find((m) => m.dist <= 6);
+  if (here) add('bid', 'warn', 'Rijksmonument: changes need a permit',
+    `A national monument (${a(here.url, here.name ? esc(here.name) : 'register entry')}) is registered ${here.here ? 'in this building' : 'at this address; open the entry to confirm it is this building'}.`,
+    'Windows, roof, solar panels, insulation and the interior often need a heritage permit. Ask what was changed without one; you inherit that. Ask about subsidies and a monument mortgage.');
+  else if (h?.monuments?.length) add('view', 'note', 'Check if this building is a monument',
+    `${h.monuments.length} national monument${h.monuments.length > 1 ? 's' : ''} within 25 m: ${h.monuments.slice(0, 3).map((m) => a(m.url, m.name ? esc(m.name) : `no. ${m.url.split('/').pop()}`)).join(', ')}.`,
+    'Open the register entry and check the address. Municipal monuments are not in this list; ask the seller.');
+  (h?.areas || []).forEach((ar) => add('bid', 'note', `${esc(ar.kind)}: stricter rules for the outside`,
+    `This address is in ${a(ar.url, esc(ar.name || ar.kind))}.`, 'Changes to façade, roof, window frames and dormers usually need a permit. Check before you plan a renovation.'));
+
+  // Money
+  const o = f.ob;
+  if (o && f.est?.value && o.price > f.est.value * 1.03) add('bid', 'warn', 'Plan for a valuation below your bid',
+    `Expected price ≈ ${eur(k1000(o.price))}, while the WOZ brought up to today is ≈ ${eur(k1000(f.est.value))}.`,
+    `The bank lends on the valuation (taxatie). The gap comes from your own money. ${a(`${SITE_URL}/rekenhulp#betaalbaar&bod=${k1000(o.price)}&waarde=${k1000(f.est.value)}${f.price ? `&prijs=${Math.round(f.price)}` : ''}`, 'Work out how much own money you need')}.`);
+  if (pg.listedDays != null && pg.listedDays > 90) add('bid', 'note', 'Room to negotiate',
+    `On the market for about ${Math.round(pg.listedDays / 30)} months.`, 'Ask the agent why it has not sold and whether the price was lowered. Bidding below asking is normal here.');
+
+  // Always
+  if (pc) add('view', 'note', 'Look up permits and plans nearby',
+    'Building plans, permits for neighbours and road works are published by the municipality.',
+    `${a(`https://zoek.officielebekendmakingen.nl/resultaten?q=(c.product-area==%22officielepublicaties%22)and(w.postcodeHuisnummer%20any%20%22${encodeURIComponent(pc)}%22)&zv=&pg=10&col=AlleBekendmakingen`, `Notices for postcode ${esc(pc)}`)} · zoning: ${a('https://omgevingswet.overheid.nl/regels-op-de-kaart', 'Regels op de kaart')}.`);
+  add('view', 'note', 'Ask for the seller\'s questionnaire and the list of items',
+    'The vragenlijst lists known defects; the lijst van zaken says what stays (kitchen, curtains, solar panels).', 'Ask the agent before or at the viewing.');
+  add('bid', 'note', 'Get the land registry extract',
+    'Shows the owner, mortgages, rights of way and special obligations (erfdienstbaarheden, kwalitatieve verplichtingen), and what the seller paid.',
+    `About € 4 at ${a('https://www.kadaster.nl/producten/woning/eigendomsinformatie', 'Kadaster')}.`);
+  add('bid', 'note', 'Put conditions in your bid',
+    'Financing and a building survey as conditions (ontbindende voorwaarden) let you step out without a fine.',
+    'Agree the dates in the bid. Without them, backing out after signing costs 10% of the price.');
+  return L;
+}
+
+const WHEN = { view: 'Before and at the viewing', bid: 'Before you bid' };
+function checklistHtml(res) {
+  const L = checklist(res);
+  const key = `chk:${res.loc?.nummeraanduiding_id || res.url}`;
+  const items = (w) => L.map((x, i) => (x.when === w ? `<li class="ci ci-${x.level}"><label><input type="checkbox" data-ci="${i}">
+      <span><b>${x.what}</b><span class="cwhy">${x.why}</span>${x.how ? `<span class="chow">${x.how}</span>` : ''}</span></label></li>` : '')).join('');
+  const warns = L.filter((x) => x.level === 'warn').length;
+  return `<p class="small muted" style="margin-top:8px">${L.length} things to check for this house${warns ? `, ${warns} marked ⚠` : ''}. Tick them off as you go; this stays on this device.</p>
+    ${Object.entries(WHEN).map(([w, t]) => `<h2>${t}</h2><ul class="checklist" data-key="${esc(key)}">${items(w)}</ul>`).join('')}
+    <p class="small muted">Based on public data for this address. Not a building survey, valuation or advice.</p>`;
+}
+async function wireChecklist() {
+  const lists = app.querySelectorAll('ul.checklist');
+  if (!lists.length) return;
+  const key = lists[0].dataset.key;
+  let done = {};
+  try { done = (await chrome.storage.local.get({ [key]: {} }))[key] || {}; } catch { /* ignore */ }
+  app.querySelectorAll('[data-ci]').forEach((b) => {
+    b.checked = !!done[b.dataset.ci];
+    b.onchange = () => { done[b.dataset.ci] = b.checked; chrome.storage.local.set({ [key]: done }).catch?.(() => {}); };
+  });
+}
+
+// ---------- Save as PDF: print every tab on one page ----------
+async function printReport(res) {
+  // In the extension popup the print dialog would close with the popup: print from a normal tab instead.
+  if (/^(chrome|moz)-extension:/.test(location.protocol) && !location.hash.startsWith('#print') && chrome.tabs?.create) {
+    await chrome.storage.session.set({ printRes: res });
+    chrome.tabs.create({ url: chrome.runtime.getURL('popup.html#print') });
+    return;
+  }
+  window.print();
+}
+
 // ---------- Shell with tabs ----------
 const TABS = [
   ['overview', 'Overview', overviewHtml],
+  ['check', 'Checklist', checklistHtml],
   ['value', 'Value', valueHtml],
   ['market', 'Market', marketHtml],
   ['live', 'Liveability', lbmHtml],
@@ -451,15 +613,22 @@ function render(res) {
       <div class="small muted">${esc(loc.buurtnaam)} · ${esc(loc.wijknaam)} · ${esc(loc.gemeentenaam)}${res.site ? ` · via ${esc(res.site)}` : ''}</div>
       ${res.approximate ? '<p class="err small">House number not found on the page: figures are for an address on this street and may not be this exact house. Scroll the listing and press Refresh.</p>' : ''}
       ${highlightHtml(res)}
+      ${checkAlertHtml(res)}
       <nav class="tabs" role="tablist">${TABS.map(([id, label], i) => `<button role="tab" data-tab="${id}" aria-selected="${i === 0}">${label}</button>`).join('')}</nav>
     </header>
-    ${TABS.map(([id, , fn], i) => `<section class="panel" data-panel="${id}" ${i ? 'hidden' : ''}>${fn(res)}</section>`).join('')}
+    ${TABS.map(([id, label, fn], i) => `<section class="panel" data-panel="${id}" ${i ? 'hidden' : ''}><h2 class="ponly">${label}</h2>${fn(res)}</section>`).join('')}
     <footer>
       <span class="small muted">Sources: <a href="https://www.leefbaarometer.nl/kaart/" target="_blank">Leefbaarometer</a>,
         <a href="https://www.wozwaardeloket.nl/" target="_blank">WOZ-waardeloket</a>, BAG/PDOK, CBS. Price & m² from the listing page.</span>
-      <button id="refresh" title="Fetch again">Refresh</button>
+      <span class="fbtns"><button id="pdf" title="Print or save everything as one PDF">Save as PDF</button>
+      <button id="refresh" title="Fetch again">Refresh</button></span>
     </footer>
+    <p class="ponly small">Printed ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })} from HuisInZicht (${SITE_URL.replace('https://', '')}). Public data for this address; not a valuation, building survey or advice.</p>
     ${optionHtml()}`;
+  app.querySelector('[data-goto-tab]')?.addEventListener('click', () => {
+    app.querySelector('[data-tab="overview"]')?.click();
+    app.querySelector('table.chk')?.scrollIntoView({ block: 'center' });
+  });
   app.querySelector('[data-goto]')?.addEventListener('click', () => app.querySelector('[data-tab="market"]')?.click());
   app.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.onclick = () => {
@@ -468,6 +637,10 @@ function render(res) {
     };
   });
   document.getElementById('refresh').onclick = () => load(true);
+  document.getElementById('pdf').onclick = () => printReport(res);
+  const want = (location.hash.match(/tab=(\w+)/) || [])[1]; // deep link, e.g. #tab=check
+  if (want) app.querySelector(`[data-tab="${want}"]`)?.click();
+  wireChecklist();
   wireOption();
 }
 
@@ -507,6 +680,10 @@ async function needsAccess() {
 
 async function load(force = false) {
   app.innerHTML = '<p class="muted">Loading data…</p>';
+  if (location.hash === '#print') {
+    const res = (await chrome.storage.session.get('printRes')).printRes;
+    if (res) { document.body.classList.add('printpage'); render(res); setTimeout(() => window.print(), 300); return; }
+  }
   if (await needsAccess()) return;
   const tab = await currentTab();
   if (!tab?.address && (!tab?.url || !isListing(tab.url))) {

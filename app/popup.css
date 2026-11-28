@@ -36,7 +36,7 @@ html, body { overflow-x: hidden; }
 svg { max-width: 100%; height: auto; display: block; }
 
 header { position: sticky; top: 0; background: var(--bg); z-index: 2; padding-bottom: 2px; }
-.tabs { display: flex; gap: 2px; margin: 10px 0 4px; border-bottom: 1px solid var(--line); }
+.tabs { display: flex; overflow-x: auto; scrollbar-width: none; gap: 2px; margin: 10px 0 4px; border-bottom: 1px solid var(--line); }
 .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 8px; font-size: 12px; color: var(--muted); background: none; }
 .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
@@ -73,4 +73,60 @@ tr.hl td { background: var(--card); font-weight: 600; }
 .option .small { display: block; margin-left: 20px; }
 button.grant { font-size: 14px; padding: 8px 14px; background: var(--accent); color: var(--bg); border: none; }
 /* Firefox for Android shows the popup full-screen. */
-@media (pointer: coarse) and (max-width: 500px) { body { width: auto; max-height: none; } }
+/* Needs the viewport meta in popup.html: without it the phone lays the page out 980 px wide and the
+   380 px popup filled only a quarter of the screen (fixed in 1.11.0). */
+@media (pointer: coarse) and (max-width: 700px) {
+  body { width: auto; max-height: none; font-size: 15px; -webkit-text-size-adjust: 100%; }
+  main { padding: 8px 16px 24px; }
+  h1 { font-size: 18px; }
+  .small { font-size: 12.5px; }
+  .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tabs button { font-size: 14px; padding: 10px 10px; flex: none; }
+  td.num .note { max-width: 60vw; }
+}
+
+/* v1.11 registry check */
+.chk-alert { display: block; width: 100%; margin-top: 6px; padding: 6px 10px; border-radius: 8px; text-align: left; font-size: 12px;
+  border: 1px solid #e3a7a2; background: #fbe3e1; color: #6b1f1a; cursor: pointer; }
+@media (prefers-color-scheme: dark) { .chk-alert { background: #4a2624; border-color: #7a3a36; color: #f7dcd9; } }
+.chk-icon { display: inline-block; width: 14px; font-weight: 700; }
+tr.chk-ok .chk-icon { color: #3c7a4a; }
+tr.chk-note .chk-icon { color: var(--muted); }
+tr.chk-warn .chk-icon, tr.chk-warn td:first-child { color: #b4413c; }
+tr.chk-warn .note { color: #b4413c; }
+@media (prefers-color-scheme: dark) { tr.chk-warn .chk-icon, tr.chk-warn td:first-child, tr.chk-warn .note { color: #f0938b; } tr.chk-ok .chk-icon { color: #8fc79c; } }
+
+.calclink{margin:10px 0 4px}
+.calclink a{font-weight:600}
+
+/* Checklist tab */
+.checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ci label { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 8px 10px; border-radius: 10px; background: var(--card); cursor: pointer; }
+.ci input { margin: 3px 0 0; width: 16px; height: 16px; accent-color: var(--accent); }
+.ci b { display: block; font-size: 13.5px; }
+.ci-warn b::before { content: "⚠ "; color: #b3261e; }
+.cwhy, .chow { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.chow { color: var(--fg); }
+.ci input:checked + span { opacity: .5; }
+.ci input:checked + span b { text-decoration: line-through; }
+.fbtns { display: flex; gap: 6px; flex: none; align-items: start; }
+.ponly { display: none; }
+body.printpage { width: auto; max-width: 760px; margin: 0 auto; max-height: none; }
+
+/* Save as PDF: every tab, one after another, light colours */
+@media print {
+  @page { margin: 14mm; }
+  :root { --bg: #fff; --fg: #111; --muted: #555; --line: #ddd; --card: #f4f4f4; }
+  html, body { width: auto !important; max-width: none !important; max-height: none !important; background: #fff !important; color: #111; }
+  header { position: static !important; }
+  .tabs, .fbtns, .option, #star, .calclink, .chk-alert, .top, .find, footer button { display: none !important; }
+  [data-panel] { display: block !important; break-inside: auto; }
+  [data-panel="check"] { break-before: page; break-after: page; }
+  .ponly { display: block !important; }
+  h2.ponly { font-size: 18px; color: #111; text-transform: none; letter-spacing: 0; margin-top: 0; }
+  .tile, .ci label, tr { break-inside: avoid; }
+  .ci input { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  a { color: inherit; }
+  svg { max-width: 100%; height: auto; }
+  * { box-shadow: none !important; }
+}

@@ -208,6 +208,9 @@ function scrapeListingPage() {
   out.rooms = num(grab(/Aantal kamers\s*[:\n\t ]\s*(\d+)/i));
   out.energyLabel = grab(/Energielabel\s*[:\n\t ]\s*([A-G](?:\+{1,4})?)\b/);
   out.buildYear = num(grab(/Bouwjaar\s*[:\n\t ]\s*(\d{4})/i));
+  out.ownership = grab(/(?:Eigendomssituatie|Ownership situation)\s*[:\n\t ]\s*([^\n|]{3,80})/i);
+  out.vveFee = num(grab(/(?:Bijdrage VvE|Periodieke bijdrage|Contribution VvE|Periodic contribution)\s*[:\n\t ]\s*€\s?([\d.]+)/i));
+  out.hasVve = /\bVvE\b|Vereniging van Eigenaren|Owners' association/i.test(text);
   // Time on market: "Aangeboden sinds 3 weken" / "6 maanden" / "12 september 2026" / "Vandaag".
   const since = grab(/(?:Aangeboden sinds|Listed since|Offered since)\s*[:\n\t ]\s*([^\n|]{3,40})/i);
   if (since) {
@@ -260,12 +263,60 @@ export async function bag(verblijfsobjectId) {
   if (!r.ok) throw new Error(`BAG ${r.status}`);
   const p = (await r.json()).features?.[0]?.properties;
   if (!p) throw new Error('BAG object not found');
-  let bouwjaar = null;
+  let bouwjaar = null, geom = null;
   const href = [].concat(p['pand.href'] || [])[0];
   if (href) {
-    try { bouwjaar = (await (await fetch(`${href}${href.includes('?') ? '&' : '?'}f=json`)).json()).properties?.bouwjaar ?? null; } catch { /* ignore */ }
+    try {
+      const pand = await (await fetch(`${href}${href.includes('?') ? '&' : '?'}f=json`)).json();
+      bouwjaar = pand.properties?.bouwjaar ?? null;
+      geom = pand.geometry || null; // CRS84 outline of the building, used for the monument check
+    } catch { /* ignore */ }
   }
-  return { area: p.oppervlakte ?? null, use: p.gebruiksdoel ?? null, bouwjaar };
+  return { area: p.oppervlakte ?? null, use: p.gebruiksdoel ?? null, bouwjaar, geom };
+}
+
+// ---------- Registry check: listing vs BAG (floor area, build year, registered use) ----------
+// level: 'ok' | 'note' (small difference, usually a measuring convention) | 'warn' (ask the agent)
+// BAG floor area is the registered usable area (gebruiksoppervlakte) of the whole unit; listings should use
+// NEN 2580 "gebruiksoppervlakte wonen", which leaves out inbuilt storage etc. So a listing a few % BELOW BAG
+// is normal; a listing ABOVE BAG is the suspicious direction.
+export function registryCheck(page = {}, bagR = null) {
+  if (!bagR) return { items: [], level: null };
+  const items = [];
+  const la = page.livingArea, ba = bagR.area;
+  if (la && ba) {
+    const d = la - ba, rel = d / ba;
+    let level = 'ok', text = 'matches the register';
+    // listing above BAG: warn from 5%; below BAG is the normal direction (BAG counts storage etc.): warn from 15%
+    if (Math.abs(d) >= 3 && (rel >= 0.05 || rel <= -0.15)) {
+      level = 'warn';
+      text = d > 0
+        ? `listing claims ${d} m² (${Math.round(rel * 100)}%) more than registered. Ask for the NEN 2580 measurement report; price per m² on the BAG area: ${page.price ? `€ ${Math.round(page.price / ba).toLocaleString('nl-NL')}` : 'n/a'}`
+        : `listing gives ${-d} m² (${Math.round(-rel * 100)}%) less than registered. Often storage or an annex counted in BAG, but check what is included`;
+    } else if (d !== 0) {
+      level = 'note';
+      text = d > 0 ? `${d} m² more than registered (small, usually a measuring difference)`
+        : `${-d} m² less than registered (normal: BAG also counts storage and other non-living space)`;
+    }
+    items.push({ key: 'area', label: 'Living area', listing: `${la} m²`, registry: `${ba} m²`, level, text });
+  }
+  const ly = page.buildYear, by = bagR.bouwjaar;
+  if (ly && by) {
+    const d = ly - by;
+    const level = Math.abs(d) <= 1 ? 'ok' : 'warn';
+    const text = level === 'ok' ? 'matches the register'
+      : d > 0 ? `listing says ${d} years newer than registered. A renovation year is sometimes given as the build year; ask which parts were renewed`
+        : `listing says ${-d} years older than registered. Check whether the register refers to a newer extension or rebuild`;
+    items.push({ key: 'year', label: 'Build year', listing: String(ly), registry: String(by), level, text });
+  }
+  const use = [].concat(bagR.use || []).join(', ');
+  if (use) {
+    const level = /woonfunctie/i.test(use) ? 'ok' : 'warn';
+    items.push({ key: 'use', label: 'Registered use', listing: '', registry: use, level,
+      text: level === 'ok' ? 'registered as a home' : 'NOT registered as a home (woonfunctie). Living there may need a permit or change of use; mortgages can be refused' });
+  }
+  const level = items.some((i) => i.level === 'warn') ? 'warn' : items.length ? 'ok' : null;
+  return { items, level };
 }
 
 // ---------- CBS Kerncijfers wijken en buurten (latest non-missing value per field) ----------
@@ -297,7 +348,9 @@ async function cbsArea(collection, field, code) {
     try {
       const r = await fetch(`https://api.pdok.nl/cbs/wijken-en-buurten-${y}/ogc/v1/collections/${collection}/items?f=json&${field}=${code}`);
       if (!r.ok) return null;
-      return { y, p: (await r.json()).features?.[0]?.properties };
+      // Coastal gemeenten come back as two features: the sea part (water = 'JA', all values -99997) first, then the land.
+      const fs = (await r.json()).features || [];
+      return { y, p: (fs.find((f) => f.properties?.water !== 'JA') ?? fs[0])?.properties };
     } catch { return null; }
   }));
   const out = {};
@@ -443,6 +496,41 @@ export async function environment(x, y) {
   return Object.fromEntries(entries);
 }
 
+// ---------- Heritage: rijksmonument at the address, protected townscape (RCE via PDOK, same host as BAG) ----------
+const RCE = 'https://api.pdok.nl/rce/beschermde-gebieden-cultuurhistorie/ogc/v1/collections';
+function inRing(lon, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function inGeom(lon, lat, g) {
+  const polys = g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [];
+  return polys.some(([outer, ...holes]) => inRing(lon, lat, outer) && !holes.some((h) => inRing(lon, lat, h)));
+}
+const HERITAGE_KIND = { 'nlps-rijksmonumenten': 'Rijksmonument', 'nlps-stadsendorpsgezichten': 'Protected townscape (beschermd stads- of dorpsgezicht)', 'nlps-werelderfgoed': 'UNESCO World Heritage', 'nlps-archeologische-monumenten': 'Archaeological monument' };
+export async function heritage(loc, bagP = null) {
+  const { lon, lat } = loc;
+  const d = 0.00025; // ≈ 17–28 m: monument points sit at the building, not at the address point
+  const get = async (c, box) => (await (await fetch(`${RCE}/${c}/items?f=json&limit=20&bbox=${box.join(',')}`)).json()).features || [];
+  const [pts, polys] = await Promise.all([
+    get('rce_inspire_points', [lon - d * 1.6, lat - d, lon + d * 1.6, lat + d]),
+    get('rce_inspire_polygons', [lon - 1e-5, lat - 1e-5, lon + 1e-5, lat + 1e-5]),
+  ]);
+  const m = 111320, dist = ([x, y]) => Math.hypot((x - lon) * m * Math.cos((lat * Math.PI) / 180), (y - lat) * m);
+  const monuments = pts.filter((f) => f.properties?.namespace === 'nlps-rijksmonumenten')
+    .map((f) => ({ name: f.properties.text, url: f.properties.ci_citation, dist: Math.round(dist(f.geometry.coordinates)) }))
+    .filter((x) => x.dist <= 25).sort((a, b) => a.dist - b.dist);
+  // Exact answer when the BAG building outline is known: is a monument point inside this building?
+  const geom = (await bagP?.catch(() => null))?.geom;
+  if (geom) pts.forEach((f, i) => { const mm = monuments.find((x) => x.url === f.properties?.ci_citation); if (mm) mm.here = inGeom(...f.geometry.coordinates, geom); });
+  const areas = polys.filter((f) => inGeom(lon, lat, f.geometry))
+    .map((f) => ({ kind: HERITAGE_KIND[f.properties.namespace] || f.properties.namespace, name: f.properties.text, url: f.properties.ci_citation }));
+  return { monuments, areas };
+}
+
 // ---------- Crime: police registrations per buurt / gemeente (CBS dataderden 47018NED, yearly) ----------
 export const CRIME = [
   ['0.0.0', 'All registered crime'],
@@ -496,17 +584,20 @@ export async function lookupFromTab(tab) {
   } catch (e) {
     if (addr && fromUrl) loc = await geocode(fromUrl); else throw e;
   }
-  const [lbm, wozR, bagR, cbsR, idxR, nvmR, gpR, envR, crimeR] = await Promise.allSettled([
+  const bagP = bag(loc.adresseerbaarobject_id);
+  const [lbm, wozR, bagR, cbsR, idxR, nvmR, gpR, envR, crimeR, herR] = await Promise.allSettled([
     leefbaarometer(loc.x, loc.y),
     woz(loc.nummeraanduiding_id),
-    bag(loc.adresseerbaarobject_id),
+    bagP,
     cbs(loc),
     priceIndex(loc),
     nvm(loc),
     gemeentePrices(loc),
     environment(loc.x, loc.y),
     crime(loc),
+    heritage(loc, bagP),
   ]);
+  if (bagR.value) delete bagR.value.geom; // not needed after the monument check; keeps the cached result small
   const val = (r) => (r.status === 'fulfilled' ? r.value : null);
   if (lbm.status === 'rejected' && !val(wozR)) throw lbm.reason;
   return {
@@ -514,7 +605,7 @@ export async function lookupFromTab(tab) {
     approximate: !addr && !/\d/.test((fromUrl?.street) || ''),
     data: val(lbm), lbmError: lbm.reason?.message,
     woz: val(wozR), bag: val(bagR), cbs: val(cbsR), index: val(idxR),
-    nvm: val(nvmR), gemeentePrices: val(gpR), env: val(envR), crime: val(crimeR),
+    nvm: val(nvmR), gemeentePrices: val(gpR), env: val(envR), crime: val(crimeR), heritage: val(herR),
   };
 }
 
